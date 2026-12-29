@@ -27,6 +27,8 @@ $base = @('--background', '--factory-startup', '--disable-autoexec', '--python-e
 
 内嵌图像和视频序列编辑器的图片条可能指向同一路径。图片条仍需独立读盘，逐项查看 `image_strips` 中的场景、条名和文件状态。检查文件存在性后还要在隔离副本中解码关键帧。仅当实际选用的 Essentials 笔刷与安装目录下的笔刷库路径一致时，工具才将该未分类路径记入 `builtin_brushes`。同名的用户文件仍需核查。
 
+若旧工程路径仍出现，先查实际链接库和未打包文件。仅在没有链接库且同一路径的出现次数全部能由本地数据块的 `library_weak_reference` 解释时，工具才在 `append_sources` 分类型列出追加来源。路径比较统一分隔符，保留大小写和相对层级。次数有差异的未知路径仍会触发 `verify_unclassified_path`。这项分类不能替代隔离回读，也不会豁免真实文件或图片条的缺失。只做材质精修时可在前后两版各取一份[结构快照](advanced-lookdev.md)。
+
 ## 多机位试拍
 
 将示例的相机名换成当前视图层里的透视或正交相机，保存为 `probe.json`。

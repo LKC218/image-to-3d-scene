@@ -1,4 +1,5 @@
 """List embedded, sidecar and unresolved Blender resources without saving the file."""
+from collections import Counter, defaultdict
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -41,6 +42,18 @@ def builtin_brush_paths(bpy):
             if path.parent == brushes and path.suffix == ".blend" and path.is_file():
                 result.add(path)
     return result
+
+
+def append_sources(paths, references, has_libraries):
+    """Only fully explained path multiplicities can be local append provenance."""
+    if has_libraries:
+        return {}
+    counts = Counter(raw.replace("\\", "/") for raw in paths)
+    by_path = defaultdict(Counter)
+    for raw, kind in references:
+        by_path[raw.replace("\\", "/")][kind] += 1
+    return {path: dict(kinds) for path, kinds in by_path.items()
+            if path and counts[path] == sum(kinds.values())}
 
 
 def inspect(bpy, cfg, output):
@@ -108,17 +121,25 @@ def inspect(bpy, cfg, output):
                     issues.append(["image_strip", raw, status, scene.name, strip.name])
                 handled.add(raw)
     # Blender can also expose strip paths that are backed by a packed Sound datablock.
-    paths = sorted(set(bpy.utils.blend_paths(absolute=False, packed=False)))
+    all_paths = bpy.utils.blend_paths(absolute=False, packed=False)
+    paths = sorted(set(all_paths))
     unknown = [raw for raw in paths if raw not in handled]
+    refs = ((block.library_weak_reference.filepath, block.bl_rna.identifier)
+            for block in bpy.data.user_map()
+            if block.library is None and getattr(block, "library_weak_reference", None))
+    provenance = append_sources(all_paths, refs, bool(bpy.data.libraries)) if unknown else {}
     brushes = builtin_brush_paths(bpy) if unknown else set()
     bundled = []
     for raw in unknown:
+        if raw.replace("\\", "/") in provenance:
+            continue
         path = Path(raw)
         if not raw.startswith("//") and path.is_absolute() and path in brushes:
             bundled.append(raw)
         else:
             issues.append(["blend_paths", raw, "verify_unclassified_path"])
     return dict(resources=rows, blend_paths=paths, builtin_brushes=bundled, image_strips=strip_files,
+                append_sources=provenance,
                 issues=issues, require_packed=packed_only,
                 scope="Datablocks, first embedded file hash, image load, strip file presence and audio metadata. "
                       "Check packed playback independently, including strip paths, tile sets and sequences.")

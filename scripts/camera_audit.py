@@ -38,11 +38,14 @@ def validate(cfg):
     if not isinstance(targets, dict) or not isinstance(probes, dict):
         raise ValueError("expected named targets and screen probes")
     for name, target in targets.items():
-        if (not name.strip() or not isinstance(target, dict) or set(target) - {"point", "group", "frames", "tolerance"}
+        if (not name.strip() or not isinstance(target, dict) or set(target) - {
+                "point", "group", "frames", "tolerance", "surface"}
                 or not vector(target.get("point"), 3)
                 or not finite(target.get("tolerance", 0)) or target.get("tolerance", 0) < 0
                 or ("group" in target and (not isinstance(target["group"], str)
                                             or target["group"] not in groups))
+                or ("surface" in target and ("group" not in target or target["surface"] not in ("front", "either")
+                                             or target.get("tolerance", 0) <= 0))
                 or ("frames" in target and (not target["frames"] or not subset(target["frames"], frames)))):
             raise ValueError(f"invalid target {name!r}")
     for name, uv in probes.items():
@@ -100,7 +103,7 @@ class Surfaces:
             raise ValueError("could not measure nearest surface")
         return best
 
-    def cast(self, start, end, accepted=None):
+    def cast(self, start, end, accepted=None, *, facing=False):
         """Intersect a finite segment. Reject parallel rays outside a slab."""
         import numpy as np
 
@@ -124,10 +127,12 @@ class Surfaces:
             name = self.objects[i].name
             if accepted is not None and name not in accepted:
                 continue
-            hit, _, _, d = self.tree(i).ray_cast(start, ray, limit)
+            hit, normal, _, d = self.tree(i).ray_cast(start, ray, limit)
             if hit is not None:
                 limit = d
                 best = dict(object=name, distance=d, point=list(hit))
+                if facing:
+                    best["facing"] = -normal.dot(ray)
         return best
 
 
@@ -154,10 +159,18 @@ def target_view(world, groups, target, matrix, corners, near, far):
         if tolerance >= ray.length:
             raise ValueError("tolerance removes the entire target ray")
         goal -= ray.normalized() * tolerance
-    hit = world.cast(start, goal)
+    surface = target.get("surface")
+    hit = world.cast(start, goal, facing=True) if surface else world.cast(start, goal)
     if group:
         if hit and hit["object"] in groups[group]:
             state = "visible"
+            if surface:
+                # Compare with the requested point, not the extended ray endpoint.
+                hit["surface_error"] = math.dist(hit["point"], target["point"])
+                if hit["surface_error"] > tolerance:
+                    state = "wrong_surface"
+                elif surface == "front" and hit["facing"] <= 0:
+                    state = "backface"
         else:
             state = "blocked" if hit and world.cast(start, goal, groups[group]) else "miss"
     else:

@@ -23,7 +23,7 @@ def has_text(row, key):
 
 
 class Resources(HTMLParser):
-    def __init__(self):
+    def __init__(self, optional_media=None):
         super().__init__()
         self.refs = set()
         self.script_refs = set()
@@ -34,12 +34,22 @@ class Resources(HTMLParser):
         self.script_type = None
         self.initialized = False
         self.closed = False
+        self.optional_media = optional_media or {}
+        self.groups = []
+        self.sources = None
 
     def css(self, text):
         self.refs.update(re.findall(r"""url\(\s*['"]?([^'")]+?)['"]?\s*\)""", text, re.I))
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        # Only consecutive <source> alternatives under the same player qualify.
+        # A src on the player itself takes precedence over its alternatives.
+        if tag in ("video", "audio") and "src" not in values:
+            self.sources = []
+            self.groups.append(self.sources)
+        elif tag != "source" or sum(key == "src" for key, _ in attrs) != 1:
+            self.sources = None
         if values.get("id"):
             self.ids.add(values["id"])
         if tag == "html" and values.get("data-viewer") == "image-to-3d-scene":
@@ -49,6 +59,10 @@ class Resources(HTMLParser):
             if self.script_type == "application/json" and values.get("id") == "data":
                 self.script_type = "book"
         for key, value in attrs:
+            if tag == "source" and key == "src" and self.sources is not None:
+                self.sources.append(value)
+                if value in self.optional_media:
+                    continue  # Other uses of this URL remain required.
             if key in {"src", "href", "poster"} or (tag, key) == ("object", "data"):
                 self.refs.add(value or "")
             if key == "srcset" and value:
@@ -58,6 +72,8 @@ class Resources(HTMLParser):
                 self.css(value)
 
     def handle_endtag(self, tag):
+        if tag in ("video", "audio"):
+            self.sources = None
         if tag == "script":
             self.script_type = None
         if tag == "html":
@@ -149,11 +165,39 @@ def check_pair(row):
         raise ValueError("comparison verdict mismatch")
 
 
-def offline(page, root):
+def media_path(page, root, ref):
+    url = urlsplit(ref)
+    rel = unquote(url.path)
+    path = page.parent / rel
+    if (url.scheme or url.netloc or not rel or rel.startswith("/") or "\\" in rel or ":" in rel
+            or root.resolve() not in path.resolve().parents):
+        raise ValueError(f"expected local media path inside package: {ref}")
+    return path
+
+
+def offline(page, root, optional_media=None):
     text = page.read_text(encoding="utf-8-sig")
-    parser = Resources()
+    parser = Resources(optional_media)
     parser.feed(text)
     parser.close()
+    media = {}
+    for ref, fallback in parser.optional_media.items():
+        groups = [g for g in parser.groups if ref in g]
+        if (fallback in parser.optional_media or not groups
+                or any(g.count(ref) != 1 or fallback not in g[g.index(ref)+1:] for g in groups)):
+            raise ValueError(f"expected optional source then required fallback in one player: {ref} -> {fallback}")
+        path = media_path(page, root, ref)
+        other = media_path(page, root, fallback)
+        if path.resolve() == other.resolve():
+            raise ValueError(f"fallback must be a distinct file: {fallback}")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            present = False
+        else:
+            present = True
+            parser.refs.add(ref)  # Empty files and directories still fail.
+        media[ref] = dict(present=present, fallback=fallback)
     errors, candidates, count = [], [], 0
     for ref in sorted(parser.refs | parser.script_refs):
         if ref.startswith("#") or ref[:5].lower() == "data:":
@@ -180,6 +224,8 @@ def offline(page, root):
             check_pair(row)
             embedded += 2
     result = dict(local_refs=count, embedded=embedded, errors=errors)
+    if media:
+        result["optional_media"] = media
     if candidates:
         result["script_candidates"] = candidates
     return result
@@ -198,7 +244,7 @@ def decoder():
 
 def decode(path, exe):
     cmd = [exe or decoder(), "-nostdin", "-hide_banner", "-nostats", "-xerror", "-progress", "pipe:1",
-           "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-vsync", "0", "-f", "null", "-"]
+           "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-fps_mode:v", "passthrough", "-f", "null", "-"]
     proc = subprocess.run(cmd, capture_output=True)
     frames = re.findall(rb"(?m)^frame=\s*(\d+)", proc.stdout)
     streams = proc.stderr.split(b"Stream mapping:")[0]
@@ -214,17 +260,23 @@ def audit(root, config, ffmpeg=None):
         raise ValueError("provide nonempty files list")
     files, issues = {}, []
     for spec in config["files"]:
-        fields(spec, ("file", "sha256", "size", "frames", "audio_streams", "version", "kind"), ("file",))
+        fields(spec, ("file", "sha256", "size", "frames", "audio_streams", "version", "kind",
+                      "optional_media"), ("file",))
         rel = spec["file"]
         if not isinstance(rel, str) or rel in files:
             raise ValueError("expected distinct file names")
+        if "optional_media" in spec:
+            pairs = spec["optional_media"]
+            if (Path(rel).suffix.lower() not in (".html", ".htm") or not isinstance(pairs, dict) or not pairs
+                    or not all(isinstance(src, str) and src.strip() and has_text(pairs, src) for src in pairs)):
+                raise ValueError("optional_media must map nonempty source URLs to fallback URLs on an HTML page")
         row = files[rel] = {k: spec[k] for k in ("version", "kind") if k in spec}
         try:
             path = local_file(root, rel)
             suffix = path.suffix.lower()
             row["sha256"] = digest(path)
             if suffix in (".html", ".htm"):
-                row.update(offline(path, root))
+                row.update(offline(path, root, spec.get("optional_media")))
                 if row["errors"]:
                     issues.append([rel, "offline_references", len(row["errors"])])
             elif suffix in (".png", ".jpg", ".jpeg", ".webp"):

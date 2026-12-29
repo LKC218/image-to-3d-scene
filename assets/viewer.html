@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>三维审核</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:grid;grid-template-rows:auto 1fr auto;background:#11161c;color:#ecf2f7;font:14px/1.5 system-ui,sans-serif;accent-color:#7de1c7}
+header,footer,nav,label{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header,footer{padding:12px 18px;background:#1b222b}header{justify-content:space-between}
+strong{font-size:16px}small{color:#aec0d3}#source{overflow-wrap:anywhere}
+button,select,details{color:inherit;font:inherit;background:#293340;border:1px solid #435162;border-radius:6px;padding:6px 10px;cursor:pointer}
+select{max-width:min(50vw,22em)}button:hover,summary:hover{color:#7de1c7}input{max-width:120px}
+main{position:relative;min-height:0;overflow:hidden;background:radial-gradient(ellipse at 52% 44%,#354252,#141a22 86%)}
+canvas,#photo{width:100%;height:100%;position:absolute;inset:0;object-fit:contain;touch-action:none}
+#photo{background:#11161c}canvas{cursor:grab}canvas:active{cursor:grabbing}
+#hint,#error{position:absolute;bottom:10px;left:14px;max-width:95%;pointer-events:none;background:#11161cd9;color:#cedcea;padding:5px 10px;border-radius:5px}
+#error{bottom:50%;color:#ffbeb1}#error:empty{display:none}
+details{position:absolute;top:12px;right:12px;max-width:65%;max-height:80%;overflow:auto;background:#1b222bef}
+#list label{overflow-wrap:anywhere;cursor:pointer;padding:3px}#list input{flex-shrink:0}
+#list label:hover{background:#344352}
+footer{justify-content:center;column-gap:20px}
+@media(max-width:640px){header,footer{padding:8px}body{font-size:12px}nav,footer{gap:6px}input{max-width:85px}#hint{font-size:11px}}
+</style>
+</head>
+<body>
+<header>
+ <div><strong>三维审核</strong>　<small id="source"></small></div>
+ <nav>
+  <select id="camera" aria-label="观察机位"><option>自由观察</option><option>正面 −Y</option><option>右侧 +X</option><option>顶部 +Z</option></select>
+  <select id="media" aria-label="审核版本" hidden><option>三维模型</option><option>基准图</option><option>对照图</option></select>
+  <button id="reset">复位</button>
+ </nav>
+</header>
+<main>
+ <canvas id="canvas" aria-label="三维模型"></canvas>
+ <img id="photo" alt="同机位定帧" hidden>
+ <details id="objects"><summary id="summary">部件</summary><div id="list"></div></details>
+ <span id="hint"></span><span id="error" role="alert"></span>
+</main>
+<footer>
+ <label>着色<select id="mode"><option>部件色</option><option>白模</option><option>线框</option></select></label>
+ <label>灯位<input id="light" type="range" min="-180" max="180" value="35"></label>
+ <label>剖切<select id="axis"><option>关闭</option><option>X</option><option>Y</option><option>Z</option></select>
+ <input id="cut" aria-label="剖切位置" type="range" min="0" max="1000" value="500"></label>
+</footer>
+<script type="application/json" id="mesh-data">__MESH_DATA__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+function start(){
+  const data=JSON.parse(el("mesh-data").textContent);
+  const canvas=el("canvas"), gl=canvas.getContext("webgl2",{antialias:true});
+  if(!gl) throw Error("当前浏览器没有启用 WebGL 2。");
+  if(!new Uint8Array(new Uint32Array([1]).buffer)[0]) throw Error("需要小端设备。");
+  const program=gl.createProgram();
+  function shader(type, code){
+    const s=gl.createShader(type);
+    gl.shaderSource(s,code);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+  }
+  shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 position;
+    uniform mat4 clip;
+    uniform mat3 linear;
+    uniform vec4 plane;
+    out vec3 world;
+    out float side;
+    void main(){
+      world=linear*position;
+      side=dot(plane,vec4(position,1.0));
+      gl_Position=clip*vec4(position,1.0);
+    }`);
+  shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    in vec3 world;
+    uniform vec3 rgb, sun;
+    in float side;
+    uniform bool wire;
+    out vec4 frag;
+    void main(){
+      vec3 n=normalize(cross(dFdx(world),dFdy(world)));
+      if(side>0.) discard;
+      float shade=.24+.76*max(dot(n,sun),0.);
+      frag=vec4(wire?vec3(.56,.87,.83):sqrt(rgb*shade),1.);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  const loc=name=>gl.getUniformLocation(program,name);
+  const lo=[Infinity,Infinity,Infinity], hi=lo.map(x=>-x);
+  function bytes(str){return Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer;}
+  function buffer(target, arr){
+    const id=gl.createBuffer();
+    gl.bindBuffer(target,id);
+    gl.bufferData(target,arr,gl.STATIC_DRAW);
+    return id;
+  }
+  let faces=0;
+  const layers=data.meshes.map(row=>{
+    const pos=new Float32Array(bytes(row.vertices)), idx=new Uint32Array(bytes(row.triangles));
+    if(!idx.length || idx.length%3 || pos.length%3) throw Error("网格长度异常");
+    const matrix=row.matrix;
+    for(const i of idx){
+      if(i>=pos.length/3) throw Error("网格索引越界");
+      for(let j=0;j<3;j++){
+        const m=matrix[j], p=pos[3*i]*m[0]+pos[3*i+1]*m[1]+pos[3*i+2]*m[2]+m[3];
+        lo[j]=Math.min(lo[j],p); hi[j]=Math.max(hi[j],p);
+      }
+    }
+    faces+=idx.length/3;
+    const check=document.createElement("input"), label=document.createElement("label");
+    check.type="checkbox"; check.checked=true; check.onchange=draw;
+    label.append(check,document.createTextNode(row.name)); el("list").append(label);
+    const linear=[0,1,2].flatMap(i=>[matrix[0][i],matrix[1][i],matrix[2][i]]);
+    return {pos:buffer(gl.ARRAY_BUFFER,pos), tri:buffer(gl.ELEMENT_ARRAY_BUFFER,idx), idx,check,color:row.color,matrix,linear};
+  });
+  function edges(layer){
+    if(!layer.lines){
+      const idx=layer.idx, arr=new Uint32Array(idx.length*2);
+      for(let i=0;i<idx.length;i+=3) arr.set([idx[i],idx[i+1],idx[i+1],idx[i+2],idx[i+2],idx[i]],i*2);
+      layer.lines=buffer(gl.ELEMENT_ARRAY_BUFFER,arr);
+    }
+    return layer.lines;
+  }
+  const center=lo.map((x,i)=>(hi[i]+x)/2), span=2*Math.hypot(...center.map((x,i)=>x-lo[i]));
+  const camera=el("camera"), media=el("media"), photo=el("photo");
+  const views=Object.entries(data.cameras);
+  for(const [name] of views) camera.add(new Option(name));
+  el("source").textContent=(data.source.blend || "JSON")+" · "+faces.toLocaleString()+" 面";
+  const active=()=>views[camera.selectedIndex-4];
+  const {sin,cos,PI}=Math;
+  let yaw,pitch,zoom,x,y,scale;
+  function freeMatrix(){
+    const right=[cos(yaw),sin(yaw),0], up=[-sin(yaw)*sin(pitch),cos(yaw)*sin(pitch),cos(pitch)];
+    const away=[-sin(yaw)*cos(pitch),cos(yaw)*cos(pitch),-sin(pitch)];
+    scale=1.8*zoom*Math.min(canvas.width,canvas.height)/span;
+    function row(v,k,d){
+      const r=v.map(c=>c*k);
+      return [...r,d-r.reduce((s,c,i)=>s+c*center[i],0)];
+    }
+    const rows=[row(right,scale/canvas.width,x),row(up,scale/canvas.height,y),row(away,1.8/span,0),[0,0,0,1]];
+    return [0,1,2,3].flatMap(i=>rows.map(r=>r[i]));
+  }
+  function draw(){
+    const fixed=active(), shot=fixed && data.shots.find(s=>s.camera===fixed[0]);
+    media.hidden=!shot;
+    if(!shot) media.selectedIndex=0;
+    photo.hidden=media.selectedIndex===0;
+    el("objects").hidden=!photo.hidden;
+    for(const input of document.querySelectorAll("footer input,footer select")) input.disabled=!photo.hidden;
+    if(shot){
+      media.options[1].textContent=shot.before.label;
+      media.options[2].textContent=shot.after.label;
+      if(!photo.hidden){
+        photo.src=(media.selectedIndex===1?shot.before:shot.after).src;
+        el("hint").textContent=shot.camera+" · F"+shot.frame+" · "+media.value;
+        return;
+      }
+    }
+    const ratio=Math.min(devicePixelRatio,2);
+    const w=Math.max(1,Math.round(canvas.clientWidth*ratio)), h=Math.max(1,Math.round(canvas.clientHeight*ratio));
+    if(canvas.width!==w || canvas.height!==h){canvas.width=w;canvas.height=h;}
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.SCISSOR_TEST);
+    const aspect=fixed?fixed[1].aspect:w/h;
+    const vw=Math.round(Math.min(w,h*aspect)), vh=Math.round(Math.min(h,w/aspect));
+    const rect=[(w-vw)>>1,(h-vh)>>1,vw,vh];
+    gl.viewport(...rect); gl.scissor(...rect);
+    const view=fixed?fixed[1].clip:freeMatrix();
+    const axis=el("axis").selectedIndex-1, plane=loc("plane"), clip=loc("clip"), linear=loc("linear");
+    const a=el("light").value*PI/180;
+    gl.uniform3f(loc("sun"),.8*sin(a),-.8*cos(a),.6);
+    const mode=el("mode").selectedIndex, wire=mode===2, color=loc("rgb");
+    gl.uniform1i(loc("wire"),wire);
+    gl.enableVertexAttribArray(0);
+    let count=0;
+    for(const layer of layers){
+      if(!layer.check.checked) continue;
+      count++;
+      // Compose the camera and object in JS double precision before the GPU conversion.
+      const m=layer.matrix, product=new Float32Array(16);
+      for(let j=0;j<4;j++) for(let i=0;i<4;i++){
+        product[4*j+i]=view[i]*m[0][j]+view[i+4]*m[1][j]+view[i+8]*m[2][j]+view[i+12]*m[3][j];
+      }
+      gl.uniformMatrix4fv(clip,false,product);
+      gl.uniformMatrix3fv(linear,false,layer.linear);
+      const p=axis<0?[0,0,0,0]:m[axis].slice();
+      if(axis>=0) p[3]-=lo[axis]+(hi[axis]-lo[axis])*el("cut").value/1000;
+      gl.uniform4fv(plane,p);
+      gl.uniform3fv(color,mode===1?[.88,.88,.88]:layer.color);
+      gl.bindBuffer(gl.ARRAY_BUFFER,layer.pos);
+      gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,wire?edges(layer):layer.tri);
+      gl.drawElements(wire?gl.LINES:gl.TRIANGLES,layer.idx.length*(wire?2:1),gl.UNSIGNED_INT,0);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    el("summary").textContent="部件 "+count+" / "+layers.length;
+    el("hint").textContent=fixed?"固定机位 · 选择自由观察可旋转模型":"拖动旋转 · 右键或双指平移 · 滚轮或捏合缩放 · 双击放大";
+  }
+  function preset(){
+    [yaw,pitch]=[[.65,.35],[0,0],[PI/2,0],[0,PI/2]][camera.selectedIndex] || [0,0];
+    zoom=1;x=0;y=0;media.selectedIndex=0;draw();
+  }
+  function magnify(f,cx,cy){
+    const r=canvas.getBoundingClientRect(), k=Math.max(.1,Math.min(100,zoom*f))/zoom;
+    const u=2*(cx-r.left)/r.width-1, v=1-2*(cy-r.top)/r.height;
+    x=u+(x-u)*k;y=v+(y-v)*k;zoom*=k;
+  }
+  function pan(dx,dy){x+=2*dx/canvas.clientWidth; y-=2*dy/canvas.clientHeight;}
+  const pointers=new Map();
+  canvas.oncontextmenu=e=>e.preventDefault();
+  canvas.onpointerdown=e=>{
+    if(active()) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId,e);
+  };
+  canvas.onpointerup=canvas.onlostpointercapture=canvas.onpointercancel=e=>pointers.delete(e.pointerId);
+  canvas.onpointermove=e=>{
+    const old=pointers.get(e.pointerId);
+    if(!old || active()) return;
+    const dx=e.clientX-old.clientX, dy=e.clientY-old.clientY;
+    pointers.set(e.pointerId,e);
+    if(pointers.size===2){
+      const b=[...pointers.values()].find(p=>p!==e);
+      const dist=p=>Math.hypot(b.clientX-p.clientX,b.clientY-p.clientY);
+      magnify(dist(e)/Math.max(1,dist(old)),(b.clientX+old.clientX)/2,(b.clientY+old.clientY)/2);
+      pan(dx/2,dy/2);
+    }else if(e.buttons===2 || e.shiftKey) pan(dx,dy);
+    else{yaw-=dx*.009;pitch=Math.max(-PI/2,Math.min(PI/2,pitch+dy*.009));camera.selectedIndex=0;}
+    draw();
+  };
+  canvas.onwheel=e=>{e.preventDefault();if(!active()){magnify(Math.exp(-e.deltaY*.001),e.clientX,e.clientY);draw();}};
+  canvas.ondblclick=e=>{
+    if(active()) return;
+    const r=canvas.getBoundingClientRect();
+    pan(r.left+r.width/2-e.clientX,r.top+r.height/2-e.clientY);
+    const k=Math.min(2,100/zoom);zoom*=k;x*=k;y*=k;draw();
+  };
+  camera.onchange=preset;
+  media.onchange=draw;
+  for(const id of ["axis","mode","light","cut"]) el(id).oninput=draw;
+  el("reset").onclick=()=>{
+    for(const layer of layers) layer.check.checked=true;
+    camera.selectedIndex=el("mode").selectedIndex=el("axis").selectedIndex=0;
+    el("light").value=35; el("cut").value=500; preset();
+  };
+  window.onresize=draw;
+  preset();
+}
+try{start();}catch(e){el("error").textContent=e.message; console.error(e);}
+</script>
+</body>
+</html>

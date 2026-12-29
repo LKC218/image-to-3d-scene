@@ -1,62 +1,58 @@
 # image-to-3d-scene
 
-基于 **Blender 5.3** 的单图三维场景重建与精修 Agent 技能（**V1.1.0**）。
+用一张照片、截图或概念图，在 Blender 中重建可编辑的三维场景。这个 Agent 技能也能从已有工程开始，检查零件装配、精修材质，或在整片渲染前核对镜头表。
 
-指导 AI Agent 从单张游戏截图、照片或概念图出发，在 Blender 中完成摄影机反求、主镜叠图对齐、空间布局与关卡动线核查、可编辑三维建模、PBR 材质与光雾布景、运镜预演及离线交付验收。
+**V1.2.0** · [下载技能 ZIP](https://github.com/LKC218/image-to-3d-scene/releases/download/v1.2.0/image-to-3d-scene-v1.2.0.zip) · [版本说明与校验清单](https://github.com/LKC218/image-to-3d-scene/releases/tag/v1.2.0) · [技能入口](SKILL.md)
 
-## 技能效果展示
+## 从参考图开始
 
-以下三组案例均基于本技能流程在 Blender 5.3 中从单张输入图重建完成：
+安装后，打开新的 Agent 会话，附上参考图，试试这条指令。
 
-### 1. 东方古建外景
+> 使用 $image-to-3d-scene 反推主相机和尺度，标明哪些细节来自推测。先搭一版可编辑白模，输出主镜叠图和像素偏差。再从侧面和返程方向各拍一张，检查遮挡和路线。
 
 | 输入原画 | Blender 5.3 重建效果 |
 | :---: | :---: |
 | ![东方古建原画](showcase/temple_ref.jpg) | ![东方古建重建](showcase/temple_rebuild.jpg) |
-
-### 2. 海岸聚落外景
-
-| 输入原画 | Blender 5.3 重建效果 |
-| :---: | :---: |
 | ![海岸聚落原画](showcase/coast_ref.jpg) | ![海岸聚落重建](showcase/coast_rebuild.jpg) |
-
-### 3. 现代美术馆室内
-
-| 输入原画 | Blender 5.3 重建效果 |
-| :---: | :---: |
 | ![美术馆原画](showcase/gallery_ref.jpg) | ![美术馆重建](showcase/gallery_rebuild.jpg) |
 
-## 核心能力模块
+单张图只能约束一部分空间。用[主镜叠图](references/reconstruction.md)核对构图，再按[路线与视线](references/level-design.md)、[几何与接地](references/geometry.md)、[材质](references/lookdev.md)和[灯光](references/lighting.md)逐项复查。
 
-技能总入口为 [SKILL.md](SKILL.md)，按任务阶段按需读取对应规范与工具脚本：
+## 用 V1.2.0 复核已有工程
 
-| 阶段 | 核心能力 | 规范与工具 |
-| --- | --- | --- |
-| **空间反求与关卡布局** | 全外参针孔相机反求（含偏航/滚转/移轴）、主镜叠图对齐、可探索动线与往返地标视线检查 | [单图分析](references/reconstruction.md) · [关卡设计](references/level-design.md) · [关卡工具](references/level-tools.md) |
-| **几何建模与结构校验** | 可编辑建筑/地形建模、三态网格共面检测、倒角与接地支承复核 | [几何复查](references/geometry.md) · [几何工具](references/geometry-tools.md) · [支承工具](references/contact-tools.md) |
-| **材质、光影与美术评审** | PBR 贴图与纹素密度、氛围光雾、单变量多机位试拍与区域明暗对比 | [材质纹理](references/lookdev.md) · [灯光渲染](references/lighting.md) · [美术评审](references/art-direction.md) · [试拍工具](references/lookdev-tools.md) |
-| **运镜预演与离线交付** | 摄影机机心与近裁面净距检查、音画核验、零依赖离线对比页生成 | [运镜音画](references/motion.md) · [摄影机工具](references/camera-tools.md) · [交付规范](references/delivery.md) · [交付工具](references/delivery-tools.md) |
+| 载具装配 · 液压夹具 | 太空环境 · 行星与岩环 | 动画定帧 · 座舱视角 |
+| :---: | :---: | :---: |
+| ![夹具的转轴、安装环与管线](showcase/assembly.png) | ![行星大气边缘和分层岩环](showcase/orbit.png) | ![六镜短片第 265 帧的仪表和舱外星线](showcase/cockpit.webp) |
 
-## 安装与使用
+这三张图分别来自项目的机库、程序化太空环境和一部 24 fps、420 帧的六镜短片。下面是可在你自己的工程里尝试的检查。
 
-### 1. 环境要求
+- **接头跟得上吗？** 用[装配检查](references/assembly.md)识别孤立零件，再[试动控制点](references/animation-readiness.md)，核对应该跟随的夹头和应留在原位的支架。试动后检查能否复位。
+- **只改材质时，构图变了吗？** 在调漆面、云层或大气边缘前后，按[材质精修](references/advanced-lookdev.md)保存并比对结构快照，固定机位复拍，区分几何和光照变化。
+- **转场会缺帧吗？** 对照[分镜](references/cinematography.md)和[镜头表](references/animation-audit.md)，检查转场所需的两路底片。提供画面轨迹、帧数和音频采样数据后，还可以核对构图和时长。实际媒体解码另用[交付检查](references/delivery-tools.md)。
+- **怎样让同事离线检查模型？** 选择一帧网格，生成[离线三维审核页](references/interactive-review.md)，再从页面回读三角面。用支持 WebGL 2 的浏览器查看形体和装配，材质与光照以同机位 Blender 定帧为准。
 
-- **Blender 5.3+**（运行三维场景构建与 `bpy` 审计脚本）
-- **Python 3.10+**（执行 `pip install -r requirements.txt` 安装 `Pillow` 与 `numpy`）
+技能包含 27 篇专项指南和 24 个 Python 文件。按任务从 [SKILL.md](SKILL.md) 选择所需模块即可。排镜、光效和混音可以从[动画制作流程](references/animation-production.md)开始。
 
-### 2. 安装技能
+## 安装与升级
 
-将本仓库克隆到你的 Agent 技能目录（如 `.agents/skills/image-to-3d-scene`、`~/.codex/skills/image-to-3d-scene`、`~/.claude/skills/image-to-3d-scene` 或 `~/.cursor/skills/image-to-3d-scene`）：
+**直接安装**。下载上方的技能 ZIP，对照同一版本的 [JSON 清单](https://github.com/LKC218/image-to-3d-scene/releases/download/v1.2.0/image-to-3d-scene-v1.2.0.json) 中的 `sha256` 核对压缩包。解压后，将完整的 `image-to-3d-scene` 文件夹放入 Agent 的技能目录。以用户级目录为例，入口应为 `~/.agents/skills/image-to-3d-scene/SKILL.md`。升级时先把旧文件夹备份到技能目录之外，保留自己的修改，再换入新版本。
+
+**通过 Git 安装**。首次安装也可在空目标位置检出固定版本。
 
 ```bash
-git clone https://github.com/LKC218/image-to-3d-scene.git ~/.agents/skills/image-to-3d-scene
-pip install -r ~/.agents/skills/image-to-3d-scene/requirements.txt
+git clone --branch v1.2.0 --depth 1 https://github.com/LKC218/image-to-3d-scene.git ~/.agents/skills/image-to-3d-scene
 ```
 
-也可以直接从 [Releases](https://github.com/LKC218/image-to-3d-scene/releases) 下载独立压缩包解压使用。
+若已克隆本仓库，先在技能目录运行 `git status`。确认本地修改已保存、工作树干净后，用 `git fetch origin tag v1.2.0` 和 `git switch --detach v1.2.0` 切到该版本。重开 Agent 会话后调用 `$image-to-3d-scene`。
 
-安装后，在对话中附上一张参考图即可调用 `$image-to-3d-scene`（或要求 Agent 按 `SKILL.md` 执行单图三维场景重建与复核）。
+**运行环境**。构建三维工程和运行 `bpy` 脚本需要 Blender 5.3+。常规 Python 工具使用 Python 3.10+，可在虚拟环境中安装下列依赖。
 
-## 许可协议
+```bash
+python -m pip install "Pillow>=10.0.0" "numpy>=1.26.0"
+```
 
-本仓库中的技能文档、规范与工具脚本基于 [MIT License](LICENSE) 开源；`showcase/` 目录中的示例图仅用于展示技能重建效果。
+Git 副本也可在仓库根目录运行 `python -m pip install -r requirements.txt`。独立技能 ZIP 只包含技能本体，依赖需另装。检查视频解码时另备 FFmpeg。没有 Blender 时，可先尝试[纯 Python 镜头表检查](references/animation-audit.md)或[三角网格示例](references/interactive-review.md)。
+
+## 许可
+
+技能文档和工具脚本使用 [MIT 许可](LICENSE)。`showcase/` 中的图片仅用于展示案例，不随技能 ZIP 分发。

@@ -1,4 +1,4 @@
 interface:
   display_name: "单图三维场景重建与精修"
-  short_description: "在 Blender 中按图重建或精修场景，复核关卡、模型、材质、镜头与离线交付"
-  default_prompt: "使用 $image-to-3d-scene 按参考图搭建可编辑的 Blender 场景，对齐主镜，在白模阶段复核功能分区、路线和地标。"
+  short_description: "在 Blender 中按图重建场景或机械模型，检查装配、材质、镜头和离线三维交付"
+  default_prompt: "使用 $image-to-3d-scene 按参考图搭建可编辑的 Blender 场景或模型，对齐主镜，按用途复查布局或装配，并说明哪些细节来自推定。"
